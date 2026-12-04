@@ -31,8 +31,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-xmake-deps-intel-
 
-      - name: Checkout code
+      - name: Checkout code (stable v1.7.8-1)
         uses: actions/checkout@v5
+        with:
+          repository: kunkundi/crossdesk
+          ref: v1.7.8-1
 
       - name: Initialize submodules
         run: git submodule update --init --recursive
@@ -1927,9 +1930,9 @@ jobs:
 
           $ini = @(
             "[Settings]",
-            "desktop_realtime_rate_control = false",
-            "direct_start_bitrate_bps = 20000000",
-            "relay_start_bitrate_bps = 8000000",
+            "desktop_realtime_rate_control = true",
+            "direct_start_bitrate_bps = 8000000",
+            "relay_start_bitrate_bps = 4000000",
             "disable_receiver_padding_probing = false"
           ) -join "`r`n"
           [IO.File]::WriteAllText("$portableDir\data\config.ini", $ini + "`r`n", (New-Object Text.UTF8Encoding($false)))
