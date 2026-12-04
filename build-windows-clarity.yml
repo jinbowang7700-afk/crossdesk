@@ -1,0 +1,178 @@
+name: Build Windows Portable (Startup Clarity Patch)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_label:
+        description: "Version label for this build"
+        required: false
+        default: "v1.7.8-clarity"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  XMAKE_MIN_VERSION: "3.1.1"
+  XMAKE_GLOBALDIR: D:\xmake_global
+
+jobs:
+  build-windows-portable:
+    name: Build Windows x64 Portable (Patched)
+    runs-on: windows-2022
+    env:
+      VERSION_NUM: ${{ inputs.version_label || 'v1.7.8-clarity' }}
+    steps:
+      - name: Cache xmake dependencies
+        uses: actions/cache@v5
+        with:
+          path: D:\xmake_global\.xmake\packages
+          key: "${{ runner.os }}-xmake-deps-intel-${{ github.run_id }}"
+          restore-keys: |
+            ${{ runner.os }}-xmake-deps-intel-
+
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
+
+      - name: Apply MiniRTC startup clarity patch
+        shell: pwsh
+        run: |
+          $patch = @'
+          diff --git a/src/transport/ice_transport_controller.cpp b/src/transport/ice_transport_controller.cpp
+          --- a/src/transport/ice_transport_controller.cpp
+          +++ b/src/transport/ice_transport_controller.cpp
+          @@ -88,6 +88,11 @@ IceTransportController::IceTransportController(
+                 is_running_(true),
+                 congestion_window_size_(DataSize::PlusInfinity()) {
+             starting_bitrates_ = starting_bitrates;
+          +  const int initial_start_bps = std::clamp(
+          +      starting_bitrates_.direct_bps, media_config_.min_bitrate,
+          +      media_config_.max_bitrate);
+          +  media_config_.init_bitrate = initial_start_bps;
+          +  media_config_.average_bitrate = initial_start_bps;
+             disable_receiver_padding_probing_ = disable_receiver_padding_probing;
+             media_config_.desktop_realtime_rate_control = desktop_realtime_rate_control;
+             media_config_.max_frame_rate = NormalizeVideoFrameRate(video_frame_rate);
+          @@ -4521,6 +4526,7 @@ void IceTransportController::ApplyVideoBitrateUpdateOnEncodeQueue(
+               const std::shared_ptr<StreamContext>& context,
+               const std::shared_ptr<MediaCodec>& codec) {
+             int target_bitrate = 0;
+          +  int previous_applied_bitrate = 0;
+             {
+               std::unique_lock lock(stream_senders_mutex_);
+               auto it = stream_senders_.find(channel_name);
+          @@ -4543,11 +4549,18 @@ void IceTransportController::ApplyVideoBitrateUpdateOnEncodeQueue(
+                 context->bitrate_update_queued = false;
+                 return;
+               }
+          +    previous_applied_bitrate =
+          +        context->applied_target_bitrate.value_or(media_config_.init_bitrate);
+             }
+           
+             // This runs on the same queue as ForceIdr(), resolution resets, and Encode(),
+             // so OpenH264 is never reconfigured concurrently with frame processing.
+             const int result = codec->SetTargetBitrate(target_bitrate);
+          +  if (result == 0 && previous_applied_bitrate > 0 &&
+          +      target_bitrate >= previous_applied_bitrate * 2 &&
+          +      target_bitrate - previous_applied_bitrate >= 2'000'000) {
+          +    codec->ForceIdr();
+          +  }
+             bool post_followup = false;
+             {
+               std::unique_lock lock(stream_senders_mutex_);
+          '@ -replace '(?m)^          ',''
+          $patchFile = Join-Path $env:RUNNER_TEMP "minirtc-startup-clarity.patch"
+          [IO.File]::WriteAllText($patchFile, $patch + "`n", (New-Object Text.UTF8Encoding($false)))
+          git -C deps/submodules/minirtc apply --ignore-whitespace $patchFile
+          git -C deps/submodules/minirtc diff --stat
+
+      - name: Ensure minimum Xmake version
+        uses: ./.github/actions/ensure-xmake
+        with:
+          minimum-version: ${{ env.XMAKE_MIN_VERSION }}
+
+      - name: Prepare CUDA dependencies
+        working-directory: ${{ runner.temp }}
+        shell: pwsh
+        run: |
+          xmake repo -u
+          xmake create cuda
+          Push-Location cuda
+          xmake g --theme=plain
+          $cudaPath = ""
+          $packagesPath = "D:\xmake_global\.xmake\packages"
+
+          if (Test-Path $packagesPath) {
+              try {
+                  $info = xmake require --info "cuda 12.6.3" 2>$null
+                  if ($null -ne $info -and $info -ne "") {
+                      $cudaPath = (($info | Select-String installdir).ToString() -replace '.*installdir:\s*','').Trim()
+                  }
+              } catch {}
+          }
+          if (-not $cudaPath) {
+              xmake require -vy "cuda 12.6.3"
+              $info = xmake require --info "cuda 12.6.3"
+              $cudaPath = (($info | Select-String installdir).ToString() -replace '.*installdir:\s*','').Trim()
+          }
+
+          echo "CUDA_PATH=$cudaPath" >> $env:GITHUB_ENV
+          Write-Host "Resolved CUDA_PATH = $cudaPath"
+          Pop-Location
+
+      - name: Build Portable CrossDesk
+        run: |
+          xmake f --CROSSDESK_VERSION=${{ env.VERSION_NUM }} --USE_CUDA=true --CROSSDESK_PORTABLE=true -y
+          xmake b -vy crossdesk
+
+      - name: Package Portable
+        shell: pwsh
+        run: |
+          $buildDir = "${{ github.workspace }}\build\windows\x64\release"
+          $portableDir = "${{ github.workspace }}\portable"
+          New-Item -ItemType Directory -Force -Path "$portableDir\data" | Out-Null
+
+          $portableFiles = @(
+            @("crossdesk.exe", "CrossDesk.exe"),
+            @("crossdesk_service.exe", "crossdesk_service.exe"),
+            @("crossdesk_session_helper.exe", "crossdesk_session_helper.exe"),
+            @("crossdesk_privacy_cursor_helper.exe", "crossdesk_privacy_cursor_helper.exe"),
+            @("crossdesk_privacy_window.dll", "crossdesk_privacy_window.dll"),
+            @("slint_cpp.dll", "slint_cpp.dll")
+          )
+
+          foreach ($file in $portableFiles) {
+            $source = Join-Path $buildDir $file[0]
+            $destination = Join-Path $portableDir $file[1]
+            if (!(Test-Path $source)) {
+              throw "Missing portable package file: $source"
+            }
+            Copy-Item $source $destination -Force
+          }
+
+          Copy-Item (Join-Path $buildDir "*.dll") $portableDir -Force
+
+          $driverDir = Join-Path $buildDir "usbmmidd_v2"
+          if (Test-Path (Join-Path $driverDir "deviceinstaller64.exe")) {
+            Copy-Item $driverDir (Join-Path $portableDir "usbmmidd_v2") -Recurse -Force
+          }
+
+          $ini = @"
+          [Settings]
+          desktop_realtime_rate_control = false
+          direct_start_bitrate_bps = 20000000
+          relay_start_bitrate_bps = 8000000
+          disable_receiver_padding_probing = false
+          "@ -replace '(?m)^          ',''
+          [IO.File]::WriteAllText("$portableDir\data\config.ini", $ini + "`r`n", (New-Object Text.UTF8Encoding($false)))
+
+          Compress-Archive -Path "$portableDir\*" -DestinationPath "${{ github.workspace }}\crossdesk-win-x64-portable-${{ env.VERSION_NUM }}.zip" -Force
+
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: crossdesk-win-x64-portable-${{ env.VERSION_NUM }}
+          path: ${{ github.workspace }}/crossdesk-win-x64-portable-${{ env.VERSION_NUM }}.zip
