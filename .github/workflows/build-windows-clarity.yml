@@ -1873,12 +1873,11 @@ jobs:
           $nsi = $nsi.Replace('!define PRODUCT_NAME "CrossDesk"', "!define PRODUCT_NAME `"$brand`"")
           $nsi = $nsi.Replace('!define PRODUCT_PUBLISHER "CrossDesk"', "!define PRODUCT_PUBLISHER `"$brand`"")
           $nsi = $nsi.Replace('!define APP_NAME "CrossDesk"', "!define APP_NAME `"$brand`"")
-          $nsi = $nsi.Replace('File /oname=CrossDesk.exe "..\..\..\..\build\windows\x64\release\crossdesk.exe"', 'File /oname=modaiwaqvren.exe "..\..\..\..\build\windows\x64\release\crossdesk.exe"')
-          $nsi = $nsi.Replace('File "..\..\..\..\build\windows\x64\release\crossdesk_service.exe"', 'File /oname=modaiwaqvren_service.exe "..\..\..\..\build\windows\x64\release\crossdesk_service.exe"')
-          $nsi = $nsi.Replace('File "..\..\..\..\build\windows\x64\release\crossdesk_session_helper.exe"', 'File /oname=modaiwaqvren_session_helper.exe "..\..\..\..\build\windows\x64\release\crossdesk_session_helper.exe"')
           $nsi = $nsi.Replace('CrossDesk.exe', 'modaiwaqvren.exe')
           $nsi = $nsi.Replace('crossdesk_service.exe', 'modaiwaqvren_service.exe')
           $nsi = $nsi.Replace('crossdesk_session_helper.exe', 'modaiwaqvren_session_helper.exe')
+          $nsi = $nsi.Replace('File "..\..\..\..\build\windows\x64\release\modaiwaqvren_service.exe"', 'File /oname=modaiwaqvren_service.exe "..\..\..\..\build\windows\x64\release\crossdesk_service.exe"')
+          $nsi = $nsi.Replace('File "..\..\..\..\build\windows\x64\release\modaiwaqvren_session_helper.exe"', 'File /oname=modaiwaqvren_session_helper.exe "..\..\..\..\build\windows\x64\release\crossdesk_session_helper.exe"')
           $nsi = $nsi.Replace('OutFile "crossdesk-win-x64-${PRODUCT_VERSION}.exe"', 'OutFile "modaiwaqvren-setup-${PRODUCT_VERSION}.exe"')
           $migrateLine = 'ExecWait ''"$INSTDIR\modaiwaqvren.exe" --autostart-migrate'' $0'
           $powerLines = $migrateLine + "`r`n  ExecWait 'powercfg /change standby-timeout-ac 0'`r`n  ExecWait 'powercfg /change hibernate-timeout-ac 0'"
