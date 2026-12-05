@@ -1,4 +1,4 @@
-name: Build Windows Portable (Startup Clarity Patch)
+name: Build Windows Installer (Branded + Clarity + Autostart)
 
 on:
   workflow_dispatch:
@@ -17,8 +17,8 @@ env:
   XMAKE_GLOBALDIR: D:\xmake_global
 
 jobs:
-  build-windows-portable:
-    name: Build Windows x64 Portable (Branded + Clarity Patched)
+  build-windows-installer:
+    name: Build Windows x64 Installer (Stable v1.7.8-1 + Clarity + Autostart)
     runs-on: windows-2022
     env:
       VERSION_NUM: ${{ inputs.version_label || '9.9.9-20261204' }}
@@ -92,7 +92,7 @@ jobs:
           git -C deps/submodules/minirtc apply --ignore-whitespace $patchFile
           git -C deps/submodules/minirtc diff --stat
 
-      - name: Apply custom branding (title, icons, exe names)
+      - name: Apply custom branding, default clarity bitrates, and NSIS installer config
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1818,16 +1818,24 @@ jobs:
           $bw.Close(); $fs.Close(); $master.Dispose(); $msMaster.Dispose()
 
           $utf8 = New-Object Text.UTF8Encoding($false)
+          $utf8Bom = New-Object Text.UTF8Encoding($true)
           $brand = [string]([char]0x672B) + [char]0x4EE3 + [char]0x6316 + [char]0x6E20 + [char]0x4EBA + [char]0x8FDC + [char]0x7A0B + [char]0x5DE5 + [char]0x5177
-          function Replace-InFile([string]$path, [string]$old, [string]$new) {
+          function Replace-InFile([string]$path, [string]$old, [string]$new, $enc = $null) {
             if (!(Test-Path $path)) { return }
+            $e = if ($enc) { $enc } else { $utf8 }
             $t = [IO.File]::ReadAllText($path, $utf8)
             if ($t.Contains($old)) {
-              [IO.File]::WriteAllText($path, $t.Replace($old, $new), $utf8)
+              [IO.File]::WriteAllText($path, $t.Replace($old, $new), $e)
               Write-Host "Updated $path"
             }
           }
 
+          # 1. Bake 8 Mbps direct / 4 Mbps relay / probing enabled into C++ defaults (works for installed + unattended service mode!)
+          Replace-InFile "apps\desktop\src\config_center\config_center.h" "kDefaultDirectStartBitrateBps = 2'500'000;" "kDefaultDirectStartBitrateBps = 8'000'000;"
+          Replace-InFile "apps\desktop\src\config_center\config_center.h" "kDefaultRelayStartBitrateBps = 1'500'000;" "kDefaultRelayStartBitrateBps = 4'000'000;"
+          Replace-InFile "apps\desktop\src\config_center\config_center.h" "kDefaultDisableReceiverPaddingProbing = true;" "kDefaultDisableReceiverPaddingProbing = false;"
+
+          # 2. Replace window titles in Slint UI & C++
           Replace-InFile "apps\desktop\src\gui\ui\main_window.slint" '"CrossDesk "' "`"$brand `""
           Replace-InFile "apps\desktop\src\gui\ui\main_window.slint" ': "CrossDesk";' ": `"$brand`";"
           Replace-InFile "apps\desktop\src\gui\ui\stream_window.slint" ': "CrossDesk";' ": `"$brand`";"
@@ -1835,8 +1843,12 @@ jobs:
           Replace-InFile "apps\desktop\src\gui\ui\file_transfer_notification.slint" 'title: "CrossDesk";' "title: `"$brand`";"
           $emDash = [string]([char]0x2014)
           Replace-InFile "apps\desktop\src\gui\application\gui_application.cpp" "`"CrossDesk $emDash `"" "`"$brand $emDash `""
+          # Disable startup release-welcome popup, update-available banner, and remote-update popup
+          Replace-InFile "apps\desktop\src\gui\application\gui_application.cpp" "last_presented.empty() || IsNewerVersion(last_presented, CROSSDESK_VERSION)" "false"
+          Replace-InFile "apps\desktop\src\gui\application\gui_application.cpp" "stream->set_remote_update_visible(remote_update_available);" "stream->set_remote_update_visible(false);"
+          Replace-InFile "apps\desktop\src\gui\application\gui_application.cpp" "if (!update_checker_->Poll() ||" "if (true || !update_checker_->Poll() ||"
 
-          $exeEsc = '\u672B\u4EE3\u6316\u6E20\u4EBA\u8FDC\u7A0B\u5DE5\u5177.exe'
+          # 3. Use safe pinyin exe names for installed Windows service & client (100% compatible with SCM/nsProcess/lock-screen)
           $winFiles = @(
             "apps\desktop\src\app\main.cpp",
             "apps\desktop\src\platform\windows\gui\application\portable_service_integration.cpp",
@@ -1848,11 +1860,31 @@ jobs:
             "apps\desktop\src\platform\windows\updater\update_platform.cpp"
           )
           foreach ($wf in $winFiles) {
-            Replace-InFile $wf 'L"CrossDesk.exe"' "L`"$exeEsc`""
-            Replace-InFile $wf 'L"crossdesk.exe"' "L`"$exeEsc`""
+            Replace-InFile $wf 'L"CrossDesk.exe"' 'L"modaiwaqvren.exe"'
+            Replace-InFile $wf 'L"crossdesk.exe"' 'L"modaiwaqvren.exe"'
             Replace-InFile $wf 'L"crossdesk_service.exe"' 'L"modaiwaqvren_service.exe"'
             Replace-InFile $wf 'L"crossdesk_session_helper.exe"' 'L"modaiwaqvren_session_helper.exe"'
           }
+
+          # 4. Update NSIS installer script (Unicode True + Chinese product/shortcut name + pinyin exes)
+          $nsiPath = "apps\desktop\scripts\windows\nsis_script.nsi"
+          $nsi = [IO.File]::ReadAllText($nsiPath, $utf8)
+          $nsi = "Unicode True`r`n" + $nsi
+          $nsi = $nsi.Replace('!define PRODUCT_NAME "CrossDesk"', "!define PRODUCT_NAME `"$brand`"")
+          $nsi = $nsi.Replace('!define PRODUCT_PUBLISHER "CrossDesk"', "!define PRODUCT_PUBLISHER `"$brand`"")
+          $nsi = $nsi.Replace('!define APP_NAME "CrossDesk"', "!define APP_NAME `"$brand`"")
+          $nsi = $nsi.Replace('File /oname=CrossDesk.exe "..\..\..\..\build\windows\x64\release\crossdesk.exe"', 'File /oname=modaiwaqvren.exe "..\..\..\..\build\windows\x64\release\crossdesk.exe"')
+          $nsi = $nsi.Replace('File "..\..\..\..\build\windows\x64\release\crossdesk_service.exe"', 'File /oname=modaiwaqvren_service.exe "..\..\..\..\build\windows\x64\release\crossdesk_service.exe"')
+          $nsi = $nsi.Replace('File "..\..\..\..\build\windows\x64\release\crossdesk_session_helper.exe"', 'File /oname=modaiwaqvren_session_helper.exe "..\..\..\..\build\windows\x64\release\crossdesk_session_helper.exe"')
+          $nsi = $nsi.Replace('CrossDesk.exe', 'modaiwaqvren.exe')
+          $nsi = $nsi.Replace('crossdesk_service.exe', 'modaiwaqvren_service.exe')
+          $nsi = $nsi.Replace('crossdesk_session_helper.exe', 'modaiwaqvren_session_helper.exe')
+          $nsi = $nsi.Replace('OutFile "crossdesk-win-x64-${PRODUCT_VERSION}.exe"', 'OutFile "modaiwaqvren-setup-${PRODUCT_VERSION}.exe"')
+          $migrateLine = 'ExecWait ''"$INSTDIR\modaiwaqvren.exe" --autostart-migrate'' $0'
+          $powerLines = $migrateLine + "`r`n  ExecWait 'powercfg /change standby-timeout-ac 0'`r`n  ExecWait 'powercfg /change hibernate-timeout-ac 0'"
+          $nsi = $nsi.Replace($migrateLine, $powerLines)
+          [IO.File]::WriteAllText($nsiPath, $nsi, $utf8Bom)
+          Write-Host "Updated $nsiPath"
 
       - name: Ensure minimum Xmake version
         uses: ./.github/actions/ensure-xmake
@@ -1888,82 +1920,31 @@ jobs:
           Write-Host "Resolved CUDA_PATH = $cudaPath"
           Pop-Location
 
-      - name: Build Portable CrossDesk
+      - name: Download INetC plugin
+        shell: powershell
         run: |
-          xmake f --CROSSDESK_VERSION=${{ env.VERSION_NUM }} --USE_CUDA=true --CROSSDESK_PORTABLE=true -y
+          $url = "https://github.com/DigitalMediaServer/NSIS-INetC-plugin/releases/download/v1.0.5.7/InetC.zip"
+          $out = "$env:RUNNER_TEMP\InetC.zip"
+          Invoke-WebRequest -Uri $url -OutFile $out
+          Expand-Archive $out -DestinationPath "$env:RUNNER_TEMP\InetC" -Force
+          Copy-Item "$env:RUNNER_TEMP\InetC\x86-unicode\INetC.dll" "C:\Program Files (x86)\NSIS\Plugins\x86-unicode\INetC.dll" -Force
+
+      - name: Copy nsProcess plugin to NSIS folder
+        run: |
+          copy "${{ github.workspace }}\apps\desktop\scripts\windows\nsProcess.dll" "C:\Program Files (x86)\NSIS\Plugins\x86-unicode"
+
+      - name: Build Installed CrossDesk (Autostart + Unattended Service enabled)
+        run: |
+          xmake f --CROSSDESK_VERSION=${{ env.VERSION_NUM }} --USE_CUDA=true -y
           xmake b -vy crossdesk
 
-      - name: Package Portable
+      - name: Package Windows Installer
         shell: pwsh
         run: |
-          $brand = [string]([char]0x672B) + [char]0x4EE3 + [char]0x6316 + [char]0x6E20 + [char]0x4EBA + [char]0x8FDC + [char]0x7A0B + [char]0x5DE5 + [char]0x5177
-          $buildDir = "${{ github.workspace }}\build\windows\x64\release"
-          $portableDir = "${{ github.workspace }}\$brand"
-          New-Item -ItemType Directory -Force -Path "$portableDir\data" | Out-Null
+          & "${{ github.workspace }}\apps\desktop\scripts\windows\pkg_x64.ps1" $env:VERSION_NUM
 
-          $portableFiles = @(
-            @("crossdesk.exe", "$brand.exe"),
-            @("crossdesk_service.exe", "modaiwaqvren_service.exe"),
-            @("crossdesk_session_helper.exe", "modaiwaqvren_session_helper.exe"),
-            @("crossdesk_privacy_cursor_helper.exe", "crossdesk_privacy_cursor_helper.exe"),
-            @("crossdesk_privacy_window.dll", "crossdesk_privacy_window.dll"),
-            @("slint_cpp.dll", "slint_cpp.dll")
-          )
-
-          foreach ($file in $portableFiles) {
-            $source = Join-Path $buildDir $file[0]
-            $destination = Join-Path $portableDir $file[1]
-            if (!(Test-Path $source)) {
-              throw "Missing portable package file: $source"
-            }
-            Copy-Item $source $destination -Force
-          }
-
-          Copy-Item (Join-Path $buildDir "*.dll") $portableDir -Force
-          Copy-Item "${{ github.workspace }}\LICENSE" (Join-Path $portableDir "LICENSE-CrossDesk.txt") -Force
-          Copy-Item "${{ github.workspace }}\apps\desktop\resources\windows\crossdesk.ico" (Join-Path $portableDir "icon.ico") -Force
-
-          $driverDir = Join-Path $buildDir "usbmmidd_v2"
-          if (Test-Path (Join-Path $driverDir "deviceinstaller64.exe")) {
-            Copy-Item $driverDir (Join-Path $portableDir "usbmmidd_v2") -Recurse -Force
-          }
-
-          $ini = @(
-            "[Settings]",
-            "desktop_realtime_rate_control = true",
-            "direct_start_bitrate_bps = 8000000",
-            "relay_start_bitrate_bps = 4000000",
-            "disable_receiver_padding_probing = false"
-          ) -join "`r`n"
-          [IO.File]::WriteAllText("$portableDir\data\config.ini", $ini + "`r`n", (New-Object Text.UTF8Encoding($false)))
-
-          $ps1 = @(
-            '$ErrorActionPreference = "Stop"',
-            '$dir = $PSScriptRoot',
-            "`$exe = Join-Path `$dir '$brand.exe'",
-            '$desktop = [Environment]::GetFolderPath("Desktop")',
-            "`$lnk = Join-Path `$desktop '$brand.lnk'",
-            '$ws = New-Object -ComObject WScript.Shell',
-            '$s = $ws.CreateShortcut($lnk)',
-            '$s.TargetPath = $exe',
-            '$s.WorkingDirectory = $dir',
-            '$s.IconLocation = "$exe,0"',
-            '$s.Save()',
-            'Write-Host "OK: $lnk"'
-          ) -join "`r`n"
-          [IO.File]::WriteAllText("$portableDir\create_shortcut.ps1", $ps1 + "`r`n", (New-Object Text.UTF8Encoding($true)))
-
-          $bat = @(
-            '@echo off',
-            'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0create_shortcut.ps1"',
-            'pause'
-          ) -join "`r`n"
-          [IO.File]::WriteAllText("$portableDir\create_desktop_shortcut.bat", $bat + "`r`n", (New-Object Text.UTF8Encoding($false)))
-
-          Compress-Archive -Path $portableDir -DestinationPath "${{ github.workspace }}\modaiwaqvren-remote-win-x64-${{ env.VERSION_NUM }}.zip" -Force
-
-      - name: Upload portable artifact
+      - name: Upload Windows Installer artifact
         uses: actions/upload-artifact@v6
         with:
-          name: modaiwaqvren-remote-win-x64-${{ env.VERSION_NUM }}
-          path: ${{ github.workspace }}/modaiwaqvren-remote-win-x64-${{ env.VERSION_NUM }}.zip
+          name: modaiwaqvren-setup-${{ env.VERSION_NUM }}
+          path: ${{ github.workspace }}/apps/desktop/scripts/windows/modaiwaqvren-setup-${{ env.VERSION_NUM }}.exe
